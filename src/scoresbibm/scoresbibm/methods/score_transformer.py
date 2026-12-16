@@ -58,6 +58,7 @@ def run_train_transformer_model(
     val_repeat=2,
     val_error_ratio=1.1,
     stop_early_count=5,
+    validation_subsampler=None,
 ):
     # Set up stuff for multi-device training
     num_devices = jax.device_count()
@@ -81,6 +82,21 @@ def run_train_transformer_model(
         meta_data_val = meta_data
         meta_data_train = meta_data
     
+    node_id_val = node_id
+    if validation_subsampler is not None and data_val.shape[0]:
+        # Keep the held-out rows and apply the task's training feature subsampling.
+        # Reserve a separate key without consuming any of the four training splits.
+        key_val_subsample = jax.random.fold_in(key, 4)
+        data_val, node_id_val, meta_data_val = validation_subsampler(
+            key_val_subsample,
+            data_val[None, ...],
+            node_id[None, ...],
+            None if meta_data_val is None else meta_data_val[None, ...],
+        )
+        data_val, node_id_val = data_val[0], node_id_val[0]
+        if meta_data_val is not None:
+            meta_data_val = meta_data_val[0]
+
     sampler = partial(
         batch_sampler, data=data_train, node_id=node_id, meta_data=meta_data_train, num_devices=num_devices
     )
@@ -121,7 +137,7 @@ def run_train_transformer_model(
                 jax.tree_map(lambda x: x[0], replicated_params),
                 key_val,
                 data_val,
-                node_id,
+                node_id_val,
                 meta_data_val,
             )
 
@@ -299,6 +315,7 @@ def train_transformer_model(task, data, method_cfg, rng):
         validation_fraction=train_params["validation_fraction"],
         val_repeat=train_params["val_repeat"],
         stop_early_count=train_params["stop_early_count"],
+        validation_subsampler=getattr(task, "subsampler", None),
     )
 
     sde_init_params = {
